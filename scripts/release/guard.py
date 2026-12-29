@@ -109,6 +109,7 @@ def check_policy(root):
     paths = [
         root / "Makefile",
         root / ".github/workflows/release.yml",
+        root / ".github/workflows/release-dry-run.yml",
         root / ".mvn/maven.config",
         root / ".mvn/jvm.config",
     ]
@@ -122,11 +123,13 @@ def check_policy(root):
     workflow_path = root / ".github/workflows/release.yml"
     if not workflow_path.exists():
         raise Unsafe("release workflow .github/workflows/release.yml is missing")
-    workflow = workflow_path.read_text()
-    if "RELEASE_GUARD" not in workflow:
-        raise Unsafe("release workflow requires the RELEASE_GUARD marker")
-    if not re.search(r"if:\s*(?:always\(\)|\$\{\{\s*always\(\)\s*\}\})", workflow):
-        raise Unsafe("release workflow requires an always() artifact upload condition")
+    dry_run_path = root / ".github/workflows/release-dry-run.yml"
+    for path in (workflow_path, dry_run_path) if dry_run_path.exists() else (workflow_path,):
+        workflow = path.read_text()
+        if "RELEASE_GUARD" not in workflow:
+            raise Unsafe("release workflow requires the RELEASE_GUARD marker")
+        if not re.search(r"if:\s*(?:always\(\)|\$\{\{\s*always\(\)\s*\}\})", workflow):
+            raise Unsafe("release workflow requires an always() artifact upload condition")
     makefile = root / "Makefile"
     if makefile.exists():
         for line in makefile.read_text().splitlines():
