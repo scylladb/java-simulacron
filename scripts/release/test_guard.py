@@ -237,6 +237,11 @@ class ReleaseTests(unittest.TestCase):
                 workflow.write_text(text)
                 with self.assertRaisesRegex(guard.Unsafe, re.escape(message)):
                     guard.check_policy(root)
+            workflow.write_text(original)
+            dry_run = root / ".github/workflows/release-dry-run.yml"
+            dry_run.write_text(dry_run.read_text().replace("if: always()", "if: success()"))
+            with self.assertRaisesRegex(guard.Unsafe, "always"):
+                guard.check_policy(root)
             workflow.unlink()
             with self.assertRaisesRegex(guard.Unsafe, "workflow.*missing"):
                 guard.check_policy(root)

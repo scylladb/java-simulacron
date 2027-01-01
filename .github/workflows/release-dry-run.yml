@@ -1,0 +1,115 @@
+name: Release dry run
+
+# Stages an unpublished Central deployment. It cannot push or publish.
+on:
+  workflow_dispatch:
+    inputs:
+      skip-tests:
+        type: boolean
+        description: 'skip-tests: do not run tests while releasing'
+        default: false
+
+      target-tag:
+        type: string
+        description: 'target-tag: master, or a tag whose preceding commit passes release credential safety checks. Other branches and unsafe historical targets are unsupported.'
+        default: master
+
+      release-version:
+        type: string
+        description: 'release-version: version to release (e.g. 0.14.0.0). Defaults to current SNAPSHOT version without the -SNAPSHOT suffix.'
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release dry run
+    runs-on: ubuntu-latest
+    environment: release
+
+    env:
+      MVNCMD: mvn -B -ntp
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Preserve release guard
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-safety"
+          cp scripts/release/*.py "$RUNNER_TEMP/release-safety/"
+          echo "RELEASE_GUARD=$RUNNER_TEMP/release-safety/guard.py" >> "$GITHUB_ENV"
+          echo "RELEASE_LOG_DIR=$RUNNER_TEMP/release-logs" >> "$GITHUB_ENV"
+
+      - name: Checkout release target
+        if: inputs.target-tag != 'master'
+        env:
+          RELEASE_TARGET_TAG: ${{ inputs.target-tag }}
+        run: |
+          git fetch --prune --unshallow || git fetch --prune
+          git checkout "refs/tags/$RELEASE_TARGET_TAG~1"
+          git tag -d "$RELEASE_TARGET_TAG"
+
+      - name: Check release credential safety before importing credentials
+        run: python3 "$RUNNER_TEMP/release-safety/guard.py" check
+
+      - name: Set up Java
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          java-version: '11'
+          distribution: 'temurin'
+          server-id: central
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          server-username: SONATYPE_TOKEN_USERNAME
+          server-password: SONATYPE_TOKEN_PASSWORD
+
+      - name: Configure Git user
+        run: |
+          git config user.name "ScyllaDB Promoter"
+          git config user.email "github-promoter@scylladb.com"
+
+      - name: Clean project
+        run: python3 "$RELEASE_GUARD" run $MVNCMD clean
+
+      - name: Clean release
+        run: python3 "$RELEASE_GUARD" run $MVNCMD release:clean
+
+      - name: Prepare release
+        env:
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          SKIP_TESTS: ${{ inputs.skip-tests }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        run: |
+          make release-prepare
+
+      - name: Set SKIP_TESTS environment variable
+        if: inputs.skip-tests == true
+        run: |
+          echo "SKIP_TESTS=true" >> "$GITHUB_ENV"
+
+      - name: Perform dry release
+        env:
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          SONATYPE_TOKEN_USERNAME: ${{ secrets.SONATYPE_TOKEN_USERNAME }}
+          SONATYPE_TOKEN_PASSWORD: ${{ secrets.SONATYPE_TOKEN_PASSWORD }}
+        run: |
+          make release-dry-run
+
+      - name: Upload sanitized stdout
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: maven-stdout
+          path: ${{ runner.temp }}/release-logs/stdout.log
+          if-no-files-found: ignore
+
+      - name: Upload sanitized stderr
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: maven-stderr
+          path: ${{ runner.temp }}/release-logs/stderr.log
+          if-no-files-found: ignore
